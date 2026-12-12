@@ -124,5 +124,6 @@ func (s Sidebar) View() string {
 	return styles.SidebarBox.
 		Width(s.Width).
 		Height(boxHeight).
+		MaxHeight(boxHeight).
 		Render(rendered)
 }

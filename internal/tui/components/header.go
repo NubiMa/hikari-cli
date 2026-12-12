@@ -68,7 +68,16 @@ func (h Header) View() string {
 	// Layout spacing
 	leftWidth := lipgloss.Width(logo) + 1 + lipgloss.Width(middleContent)
 	rightWidth := lipgloss.Width(right)
-	padding := h.Width - leftWidth - rightWidth - 2
+	avail := h.Width - 2
+	if leftWidth+rightWidth > avail {
+		right = styles.HeaderPillDim.Render("[?] /help")
+		rightWidth = lipgloss.Width(right)
+	}
+	if leftWidth+rightWidth > avail {
+		right = ""
+		rightWidth = 0
+	}
+	padding := avail - leftWidth - rightWidth
 	if padding < 0 {
 		padding = 0
 	}
@@ -84,6 +93,7 @@ type StatusBar struct {
 	Message     string
 	IsError     bool
 	IsStreaming bool
+	ScrollText  string
 }
 
 func (s StatusBar) View() string {
@@ -102,19 +112,40 @@ func (s StatusBar) View() string {
 	// Message
 	msg := s.Message
 	if msg == "" {
-		msg = "Ready"
+		if s.ScrollText != "" {
+			msg = s.ScrollText
+		} else {
+			msg = "Ready"
+		}
+	} else if s.ScrollText != "" {
+		msg = s.ScrollText + "  ·  " + msg
 	}
 	msgText := styles.Muted.Render(msg)
 	if s.IsError {
 		msgText = styles.Error.Render("✗ " + msg)
+	} else if s.ScrollText != "" {
+		msgText = styles.SplashKey.Render(msg)
 	}
 
 	// Right key hints
-	hints := styles.Muted.Render("[Enter] Send  ·  [/] Commands  ·  [Ctrl+C] Exit")
+	hintStr := "[↑↓/PgUp/Dn/Wheel] Scroll  ·  [Enter] Send  ·  [/] Cmds  ·  [Ctrl+C] Exit"
+	if s.ScrollText != "" {
+		hintStr = "[PgDn/Wheel] Down  ·  [Ctrl+End] Latest  ·  [Enter] Send"
+	}
+	hints := styles.Muted.Render(hintStr)
 
+	avail := s.Width - 2
 	leftW := lipgloss.Width(modeBadge) + 1 + lipgloss.Width(msgText)
 	rightW := lipgloss.Width(hints)
-	pad := s.Width - leftW - rightW - 2
+	if leftW+rightW > avail {
+		hints = styles.Muted.Render("[PgUp/Dn] Scroll  ·  [/] Cmds")
+		rightW = lipgloss.Width(hints)
+	}
+	if leftW+rightW > avail {
+		hints = ""
+		rightW = 0
+	}
+	pad := avail - leftW - rightW
 	if pad < 0 {
 		pad = 0
 	}

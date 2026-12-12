@@ -171,6 +171,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sessionMgr.Height = msg.Height
 		m.historyBrowser.Width = msg.Width
 		m.historyBrowser.Height = msg.Height
+		m.syncChatSize()
 		return m, nil
 
 	// -- Modal loaders --
@@ -314,6 +315,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusMsg = msg.Content
 		return m, stream.NextEvent(m.eventCh)
 
+	// -- Mouse wheel scrolling --
+	case tea.MouseMsg:
+		if m.mode == modeChat {
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.chatView.ScrollUp(3)
+				return m, nil
+			case tea.MouseButtonWheelDown:
+				m.chatView.ScrollDown(3)
+				return m, nil
+			}
+		}
+
 	// -- Global keyboard shortcuts --
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -332,20 +346,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Toggle sidebar context view
 			if m.mode == modeChat && !strings.HasPrefix(m.input.Value(), "/") {
 				m.showSidebar = !m.showSidebar
+				m.syncChatSize()
 				return m, nil
 			}
 
 		case "ctrl+l":
 			m.chatView.ClearMessages()
 			m.statusMsg = ""
-			return m, nil
-
-		case "pgup":
-			m.chatView.ScrollUp(5)
-			return m, nil
-
-		case "pgdown":
-			m.chatView.ScrollDown(5)
 			return m, nil
 		}
 
@@ -362,6 +369,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.mode != modeChat {
 			return m.updateSelector(msg)
+		}
+
+		// Chat scrolling keys (only in chat mode)
+		switch msg.String() {
+		case "pgup":
+			m.chatView.ScrollUp(m.chatView.PageStep())
+			return m, nil
+		case "pgdown":
+			m.chatView.ScrollDown(m.chatView.PageStep())
+			return m, nil
+		case "up", "ctrl+up":
+			m.chatView.ScrollUp(1)
+			return m, nil
+		case "down", "ctrl+down":
+			m.chatView.ScrollDown(1)
+			return m, nil
+		case "shift+up":
+			m.chatView.ScrollUp(3)
+			return m, nil
+		case "shift+down":
+			m.chatView.ScrollDown(3)
+			return m, nil
+		case "ctrl+home":
+			m.chatView.ScrollToTop()
+			return m, nil
+		case "ctrl+end":
+			m.chatView.ScrollToBottom()
+			return m, nil
 		}
 
 	// -- Input events --
@@ -892,47 +927,58 @@ func (m Model) View() string {
 		ShowSidebar:  m.showSidebar,
 	}.View()
 
-	// 2. Status Bar
+	// 2. Modal Overlay Dialog (if active)
+	if m.mode != modeChat {
+		statusBar := components.StatusBar{
+			Width:       m.width,
+			Message:     m.statusMsg,
+			IsError:     m.isError,
+			IsStreaming: m.isStreaming,
+		}.View()
+		modalH := m.height - lipgloss.Height(header) - lipgloss.Height(statusBar)
+		if modalH < 2 {
+			modalH = 2
+		}
+		var modalView string
+		switch m.mode {
+		case modeSessionManager:
+			modalView = m.sessionMgr.View()
+		case modeHistoryBrowser:
+			modalView = m.historyBrowser.View()
+		default:
+			modalView = m.selector.View()
+		}
+		centered := lipgloss.Place(m.width, modalH, lipgloss.Center, lipgloss.Center, modalView)
+		return header + "\n" + centered + "\n" + statusBar
+	}
+
+	// 3. Input Field (measured before chat area so command popup never overflows screen)
+	m.input.SetWidth(m.width)
+	inputStr := m.input.View()
+
+	// 4. Middle Content (Chat View + optional Sidebar)
+	sidebarW := m.sidebarWidth()
+	chatW := m.width - sidebarW
+	chatH := m.height - lipgloss.Height(header) - lipgloss.Height(inputStr) - 2
+	if chatH < 2 {
+		chatH = 2
+	}
+	m.chatView.SetSize(chatW, chatH)
+	chatStr := m.chatView.View()
+
 	statusBar := components.StatusBar{
 		Width:       m.width,
 		Message:     m.statusMsg,
 		IsError:     m.isError,
 		IsStreaming: m.isStreaming,
+		ScrollText:  m.chatView.ScrollStatus(),
 	}.View()
-
-	// 3. Modal Overlay Dialog (if active)
-	if m.mode == modeSessionManager {
-		managerView := m.sessionMgr.View()
-		centered := lipgloss.Place(m.width, m.height-2, lipgloss.Center, lipgloss.Center, managerView)
-		return header + "\n" + centered + "\n" + statusBar
-	}
-	if m.mode == modeHistoryBrowser {
-		historyView := m.historyBrowser.View()
-		centered := lipgloss.Place(m.width, m.height-2, lipgloss.Center, lipgloss.Center, historyView)
-		return header + "\n" + centered + "\n" + statusBar
-	}
-	if m.mode != modeChat {
-		selectorView := m.selector.View()
-		centered := lipgloss.Place(m.width, m.height-2, lipgloss.Center, lipgloss.Center, selectorView)
-		return header + "\n" + centered + "\n" + statusBar
-	}
-
-	// 4. Middle Content (Chat View + optional Sidebar)
-	sidebarW := 0
-	if m.showSidebar && m.width >= 90 {
-		sidebarW = 28
-	}
-
-	chatW := m.width - sidebarW
-	m.chatView.Width = chatW
-	m.chatView.Height = m.chatHeight()
-	chatStr := m.chatView.View()
 
 	var middleStr string
 	if sidebarW > 0 {
 		sidebarView := components.Sidebar{
 			Width:        sidebarW,
-			Height:       m.chatHeight(),
+			Height:       chatH,
 			ProviderName: activeProv,
 			ProviderType: activeType,
 			ModelName:    activeModel,
@@ -945,10 +991,6 @@ func (m Model) View() string {
 		middleStr = chatStr
 	}
 
-	// 5. Input Field
-	m.input.SetWidth(m.width)
-	inputStr := m.input.View()
-
 	return lipgloss.JoinVertical(lipgloss.Left,
 		header,
 		middleStr,
@@ -957,10 +999,24 @@ func (m Model) View() string {
 	)
 }
 
+func (m Model) sidebarWidth() int {
+	if m.showSidebar && m.width >= 90 {
+		return 28
+	}
+	return 0
+}
+
+func (m *Model) syncChatSize() {
+	if m.width <= 0 || m.height <= 0 {
+		return
+	}
+	m.chatView.SetSize(m.width-m.sidebarWidth(), m.chatHeight())
+}
+
 // chatHeight returns the number of lines available for the chat area.
 func (m Model) chatHeight() int {
-	// header(1) + statusbar(1) + input(3) + padding
-	reserved := 6
+	// header(2) + input(3) + statusbar(2) = 7 lines
+	reserved := 7
 	h := m.height - reserved
 	if h < 2 {
 		h = 2
